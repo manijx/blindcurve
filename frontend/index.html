@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BlindCurve — blind batch-auction launch window for memecoins</title>
+<style>
+  :root{--bg:#0b0e14;--card:#141a26;--ink:#e8ecf4;--mut:#94a3b8;--acc:#f0b90b;--ok:#2ebd85;--bad:#f6465d}
+  *{box-sizing:border-box} body{margin:0;font-family:system-ui,sans-serif;background:var(--bg);color:var(--ink)}
+  main{max-width:920px;margin:0 auto;padding:28px 18px 60px}
+  h1{font-size:34px;margin:0 0 6px} h1 span{color:var(--acc)}
+  .tag{color:var(--mut);margin:0 0 20px;line-height:1.5}
+  .badge{display:inline-block;border:1px solid var(--acc);color:var(--acc);border-radius:999px;padding:2px 10px;font-size:12px;margin-bottom:14px}
+  .card{background:var(--card);border:1px solid #232c3f;border-radius:14px;padding:18px;margin:14px 0}
+  table{width:100%;border-collapse:collapse;font-size:14px}
+  th,td{padding:8px 6px;text-align:left;border-bottom:1px solid #232c3f}
+  th{color:var(--mut);font-weight:600}
+  button{background:var(--acc);color:#111;border:0;border-radius:9px;padding:10px 16px;font-weight:700;cursor:pointer;margin-right:8px}
+  button:disabled{opacity:.35;cursor:default}
+  .phase{font-weight:700;color:var(--acc)}
+  .hidden-val{color:var(--mut);font-style:italic}
+  .ok{color:var(--ok)} .bad{color:var(--bad)} code{color:var(--acc)}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:14px} @media(max-width:700px){.grid{grid-template-columns:1fr}}
+  p{line-height:1.55;color:#cbd5e1} li{line-height:1.55;color:#cbd5e1}
+</style>
+</head>
+<body>
+<main>
+  <div class="badge">BNB Chain Privacy Hackathon · Four.meme track · local simulation of the on-chain contract</div>
+  <h1>Blind<span>Curve</span></h1>
+  <p class="tag">Memecoin launches are sniped in the first blocks: bots see every buy, front-run the
+  bonding curve, and dump on retail. BlindCurve replaces the first-come-first-served opening with a
+  short <b>commit–reveal batch auction</b>: bid price and quantity stay hidden while price discovery
+  happens, every winner pays the <b>same uniform clearing price</b>, per-wallet caps bound sniper
+  share — then the public curve opens.</p>
+
+  <div class="card">
+    <p>Phase: <span class="phase" id="phase">1 · Commit (bids hidden)</span></p>
+    <p id="phaseHelp">Observers see only a wallet, a commitment hash, and an escrow deposit rounded up
+    to a fixed bucket. Price, quantity and exact spend are not visible — there is nothing to snipe or copy.</p>
+    <table>
+      <thead><tr><th>Bidder</th><th>Commitment</th><th>Escrow (bucket)</th><th>Qty</th><th>Bid price</th><th>Allocation</th><th>Refund</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <p style="margin-top:16px">
+      <button id="btnReveal">Reveal bids</button>
+      <button id="btnSettle" disabled>Settle auction</button>
+      <button id="btnReset">Reset demo</button>
+    </p>
+    <p id="result"></p>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <h3>What stays private</h3>
+      <ul>
+        <li>Bid price and quantity during the commit window</li>
+        <li>Exact spend — escrow is rounded up to a fixed bucket</li>
+        <li>Who is winning, until reveal (no copy-trading the opening)</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>What anyone can verify</h3>
+      <ul>
+        <li>Supply, reserve price, per-wallet cap, phase deadlines</li>
+        <li>Every reveal matches its earlier commitment hash</li>
+        <li>Uniform clearing price + pro-rata marginal allocation, computed on-chain</li>
+        <li>Non-reveal penalty (10% of escrow) — withholding is not a free option</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>Honest limits</h3>
+    <p>Privacy is <b>temporal</b>, not permanent anonymity: after reveal, bids are public. Per-wallet caps
+    do not stop Sybil wallets; they raise the cost and bound single-wallet share. This page simulates
+    <code>contracts/BlindCurve.sol</code> locally with the same settlement algorithm
+    (<code>frontend/auction.js</code>, unit-tested); no wallet, no real funds, no fake transaction hashes.</p>
+  </div>
+</main>
+<script src="auction.js"></script>
+<script>
+  const SUPPLY = 1000, RESERVE = 0.001, BUCKET = 0.01;
+  const BIDDERS = [
+    { name: "Alice", qty: 600, price: 0.003, revealed: true },
+    { name: "Bob", qty: 600, price: 0.002, revealed: true },
+    { name: "Carol", qty: 600, price: 0.002, revealed: true },
+    { name: "Dave (never reveals)", qty: 100, price: 0.002, revealed: false },
+  ];
+  let stage = 0; // 0 commit, 1 revealed, 2 settled
+  const fmt = (x) => x.toFixed(4).replace(/0+$/, "").replace(/\.$/, "") + " BNB";
+  function fakeHash(name) {
+    let h = 0; for (const ch of name) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+    return "0x" + h.toString(16).padStart(8, "0") + "…";
+  }
+  function render(result) {
+    const rows = BIDDERS.map((b) => {
+      const escrow = BlindCurveAuction.bucketEscrow(b.qty, b.price, BUCKET);
+      const shown = stage >= 1 && b.revealed;
+      let alloc = '<span class="hidden-val">—</span>', refund = '<span class="hidden-val">—</span>';
+      if (stage === 2 && result) {
+        const a = result.allocations.get(b.name);
+        alloc = b.revealed ? a + " units" : '<span class="bad">0 (no reveal)</span>';
+        refund = b.revealed ? fmt(escrow - a * result.clearingPrice) : fmt(escrow * 0.9) + ' <span class="bad">(−10% penalty)</span>';
+      }
+      return `<tr><td>${b.name}</td><td><code>${fakeHash(b.name)}</code></td><td>${fmt(escrow)}</td>
+        <td>${shown ? b.qty : '<span class="hidden-val">hidden</span>'}</td>
+        <td>${shown ? fmt(b.price) : '<span class="hidden-val">hidden</span>'}</td>
+        <td>${alloc}</td><td>${refund}</td></tr>`;
+    }).join("");
+    document.getElementById("rows").innerHTML = rows;
+  }
+  document.getElementById("btnReveal").onclick = () => {
+    stage = 1;
+    document.getElementById("phase").textContent = "2 · Reveal (bids become public, hashes checked)";
+    document.getElementById("phaseHelp").textContent =
+      "Each reveal must match its commitment hash and the per-wallet cap, or it is rejected on-chain. Dave withholds — that will cost 10% of escrow.";
+    document.getElementById("btnReveal").disabled = true;
+    document.getElementById("btnSettle").disabled = false;
+    render();
+  };
+  document.getElementById("btnSettle").onclick = () => {
+    stage = 2;
+    const result = BlindCurveAuction.settleAuction({ supply: SUPPLY, reservePrice: RESERVE, bids: BIDDERS });
+    document.getElementById("phase").textContent = "3 · Settled (uniform clearing price)";
+    document.getElementById("phaseHelp").textContent =
+      "Alice bid highest and fills in full — but pays the clearing price, not her bid. Bob and Carol share the remainder pro-rata. Then the public bonding curve can open.";
+    document.getElementById("result").innerHTML =
+      `<span class="ok">Clearing price: ${fmt(result.clearingPrice)} per unit · allocated ${result.totalAllocated}/${SUPPLY} units · ` +
+      `creator proceeds ${fmt(result.totalAllocated * result.clearingPrice)} + non-reveal penalty.</span>`;
+    document.getElementById("btnSettle").disabled = true;
+    render(result);
+  };
+  document.getElementById("btnReset").onclick = () => location.reload();
+  render();
+</script>
+</body>
+</html>
